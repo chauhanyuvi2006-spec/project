@@ -1,0 +1,197 @@
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Dict, List
+
+from flask import Flask, jsonify, render_template, request
+
+APP_DIR = Path(__file__).parent
+DB_PATH = APP_DIR / "study.db"
+
+app = Flask(__name__)
+
+# demo
+DEMO_USER_ID = 1
+DEMO_SUBJECTS = ["Math", "Physics", "Chemistry", "DTI", "Data Structures"]
+DEMO_DAILY_GOAL_MIN = 180  #demo
+
+
+
+def db() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db() -> None:
+    with db() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS study_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                subject TEXT NOT NULL,
+                topics TEXT NOT NULL,
+                focus_mode INTEGER NOT NULL DEFAULT 0,
+                started_at TEXT NOT NULL,
+                ended_at TEXT NOT NULL,
+                duration_seconds INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS doubts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                subject TEXT NOT NULL,
+                topic TEXT NOT NULL,
+                question TEXT NOT NULL,
+                preference TEXT,
+                helper_type TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS answers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                doubt_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                answer TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        existing = conn.execute("SELECT id FROM users WHERE id = ?", (DEMO_USER_ID,)).fetchone()
+        if not existing:
+            conn.execute("INSERT INTO users (id, name) VALUES (?, ?)", (DEMO_USER_ID, "Demo Student"))
+
+        
+
+
+def iso_now() -> str:
+    return datetime.utcnow().isoformat(timespec="seconds")
+
+
+def parse_iso(ts: str) -> datetime:
+    return datetime.fromisoformat(ts)
+
+
+def period_bounds(period: str) -> tuple[datetime, datetime]:
+    """UTC bounds."""
+    now = datetime.utcnow()
+    if period == "day":
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        end = start + timedelta(days=1)
+        return start, end
+    if period == "week":
+        start = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+        end = start + timedelta(days=7)
+        return start, end
+    if period == "month":
+        start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        if start.month == 12:
+            end = start.replace(year=start.year + 1, month=1)
+        else:
+            end = start.replace(month=start.month + 1)
+        return start, end
+    raise ValueError("Invalid period")
+
+
+@app.get("/")
+def home():
+    return jsonify({"status": "ok", "open": "/study"})
+
+
+@app.get("/study")
+def study_page():
+    return render_template("study_session.html", subjects=DEMO_SUBJECTS)
+
+
+@app.get("/logs/<period>")
+def logs_dummy(period: str):
+    return render_template("logs_dummy.html", period=period)
+
+
+@app.get("/api/subjects")
+def api_subjects():
+    return jsonify({"subjects": DEMO_SUBJECTS})
+
+
+@app.post("/api/session/stop")
+def api_session_stop():
+    """
+    Save a completed session.
+
+    Expected JSON:
+    {
+      "subject": "Math",
+      "topics": "integration, derivatives",
+      "focus_mode": true,
+      "started_at": "2026-02-13T12:00:00",
+      "ended_at": "2026-02-13T12:45:00",
+      "duration_seconds": 2700
+    }
+    """
+    payload = request.get_json(force=True)
+
+    subject = str(payload.get("subject", "")).strip()
+    topics = str(payload.get("topics", "")).strip()
+    focus_mode = bool(payload.get("focus_mode", False))
+
+    started_at = str(payload.get("started_at", "")).strip()
+    ended_at = str(payload.get("ended_at", "")).strip()
+
+    try:
+        duration_seconds = int(payload.get("duration_seconds", 0))
+    except Exception:
+        duration_seconds = 0
+
+    if not subject:
+        return jsonify({"ok": False, "error": "Subject is required"}), 400
+    if not topics:
+        return jsonify({"ok": False, "error": "Topics are required"}), 400
+    if duration_seconds <= 0:
+        return jsonify({"ok": False, "error": "Duration must be > 0"}), 400
+
+    if not started_at:
+        started_at = iso_now()
+    if not ended_at:
+        ended_at = iso_now()
+
+    with db() as conn:
+        conn.execute(
+            """
+            INSERT INTO study_sessions
+              (user_id, subject, topics, focus_mode, started_at, ended_at, duration_seconds, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                DEMO_USER_ID,
+                subject,
+                topics,
+                1 if focus_mode else 0,
+                started_at,
+                ended_at,
+                duration_seconds,
+                iso_now(),
+            ),
+        )
+
+    return jsonify({"ok": True})
